@@ -1,0 +1,16 @@
+pandas
+numpy
+seaborn
+matplotlib
+scikit-learn
+catboost
+xgboost
+requests
+SQLAlchemy
+PyMySQL
+cryptography
+python-dotenv
+ipykernel
+fastapi
+uvicorn
+#-e .

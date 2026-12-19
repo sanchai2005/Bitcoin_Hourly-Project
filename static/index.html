@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BTCUSDT Next-Hour Direction Predictor</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #f59e0b;
+      --green: #10b981;
+      --red: #ef4444;
+      --blue: #3b82f6;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 24px;
+    }
+    .container { max-width: 1120px; margin: 0 auto; }
+    header { margin-bottom: 24px; }
+    h1 { font-size: 1.75rem; margin-bottom: 4px; }
+    .subtitle { color: var(--muted); font-size: 0.92rem; }
+    .controls {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 16px;
+      margin-bottom: 20px;
+    }
+    button.primary {
+      background: var(--accent); color: #111827; font-weight: 700;
+      border: none; border-radius: 8px; padding: 12px 22px;
+      font-size: 1rem; cursor: pointer; transition: opacity 0.2s;
+    }
+    button.primary:hover { opacity: 0.9; }
+    button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
+    label.checkbox { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 0.92rem; cursor: pointer; }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 20px; margin-bottom: 20px;
+    }
+    .card h2 { font-size: 1.15rem; margin-bottom: 14px; color: var(--text); }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+    .metric {
+      background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border);
+      border-radius: 8px; padding: 12px 14px;
+    }
+    .metric-label { font-size: 0.8rem; color: var(--muted); margin-bottom: 4px; }
+    .metric-val { font-size: 1.25rem; font-weight: 700; }
+    .up { color: var(--green); }
+    .down { color: var(--red); }
+    .bar-wrap { margin-top: 14px; }
+    .bar-label { display: flex; justify-content: space-between; font-size: 0.88rem; margin-bottom: 6px; }
+    .bar-bg { background: #0f172a; border-radius: 999px; height: 10px; overflow: hidden; }
+    .bar-fill-up { background: var(--green); height: 100%; transition: width 0.3s; }
+    .bar-fill-down { background: var(--red); height: 100%; transition: width 0.3s; }
+    .ev-inputs {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px; margin-bottom: 16px;
+    }
+    .field label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 4px; }
+    .field input {
+      width: 100%; background: #0f172a; color: var(--text);
+      border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
+      font-size: 0.95rem;
+    }
+    .note-box {
+      margin-top: 14px; padding: 14px; border-radius: 8px;
+      background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.35);
+      font-size: 0.88rem; color: #cbd5e1;
+    }
+    .note-box ul { margin-left: 18px; margin-top: 6px; }
+    .note-box li { margin-bottom: 4px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    .status { font-size: 0.9rem; color: var(--muted); }
+    .error { color: var(--red); margin-top: 8px; font-size: 0.9rem; }
+    svg.chart { width: 100%; height: 220px; display: block; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>₿ BTCUSDT Next-Hour Direction Predictor</h1>
+      <p class="subtitle">FastAPI Backend · Binance Public API → MySQL (open_time PK Upsert) → TimeSeriesSplit Model</p>
+    </header>
+
+    <div class="controls">
+      <button id="predictBtn" class="primary" onclick="runPrediction()">🚀 Predict Next Hour</button>
+      <label class="checkbox">
+        <input type="checkbox" id="saveToDb" checked />
+        Save closed candles &amp; prediction log to MySQL
+      </label>
+      <span id="statusText" class="status"></span>
+    </div>
+    <div id="errorText" class="error"></div>
+
+    <!-- Section 1: Live Prediction & Confidence -->
+    <div id="predictionSection" class="card hidden">
+      <h2>Live Prediction &amp; Model Confidence</h2>
+      <div class="grid-4">
+        <div class="metric">
+          <div class="metric-label">Latest Candle (เวลาไทย / UTC)</div>
+          <div class="metric-val" id="mTime" style="font-size: 1.05rem;">-</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">Latest Close (USDT)</div>
+          <div class="metric-val" id="mPrice">-</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">Predicted Direction</div>
+          <div class="metric-val" id="mDir">-</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">Model Confidence</div>
+          <div class="metric-val" id="mConf">-</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="bar-wrap">
+          <div class="bar-label"><span>UP Probability</span><span id="upPctText">0%</span></div>
+          <div class="bar-bg"><div id="upBar" class="bar-fill-up" style="width: 0%"></div></div>
+        </div>
+        <div class="bar-wrap">
+          <div class="bar-label"><span>DOWN Probability</span><span id="downPctText">0%</span></div>
+          <div class="bar-bg"><div id="downBar" class="bar-fill-down" style="width: 0%"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Section 2: Expected Value (EV) Simulator -->
+    <div id="evSection" class="card hidden">
+      <h2>Expected Value (EV) Simulator</h2>
+      <div class="ev-inputs">
+        <div class="field">
+          <label for="evCapital">Capital per trade (USDT)</label>
+          <input type="number" id="evCapital" value="100" min="10" step="10" oninput="recalcEV()" />
+        </div>
+        <div class="field">
+          <label for="evRisk">Risk per trade (%)</label>
+          <input type="number" id="evRisk" value="1.0" min="0.1" max="10" step="0.5" oninput="recalcEV()" />
+        </div>
+        <div class="field">
+          <label for="evRR">Reward : Risk Ratio</label>
+          <input type="number" id="evRR" value="1.5" min="0.5" max="5" step="0.1" oninput="recalcEV()" />
+        </div>
+        <div class="field">
+          <label for="evFee">Round-trip Fee + Slippage (%)</label>
+          <input type="number" id="evFee" value="0.20" min="0" max="2" step="0.05" oninput="recalcEV()" />
+        </div>
+        <div class="field">
+          <label for="evTrades">Simulated Trades (N)</label>
+          <input type="number" id="evTrades" value="200" min="30" max="1000" step="10" oninput="recalcEV()" />
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="metric">
+          <div class="metric-label">Win Prob (from Model)</div>
+          <div class="metric-val" id="evWinProb">-</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">EV per Trade (% / USDT)</div>
+          <div class="metric-val" id="evPerTrade">-</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">Projected EV over N Trades</div>
+          <div class="metric-val" id="evProjected">-</div>
+        </div>
+      </div>
+
+      <div id="logProgressText" class="subtitle" style="margin-top: 12px;">
+        Live Predictions Logged in MySQL: <strong>0 / 300</strong> (เป้าหมายตาม Law of Large Numbers)
+      </div>
+
+      <div class="note-box">
+        <strong>📘 ทฤษฎีและข้อจำกัดของ Expected Value (ควรอ่านก่อนอ้างอิง):</strong>
+        <ul>
+          <li><strong>สูตร:</strong> <code>EV = (P_win × Reward) - (P_loss × Risk) - Fee</code></li>
+          <li><strong>ต้องทำซ้ำกี่ครั้ง (Law of Large Numbers):</strong> EV เป็นค่าคาดหวังระยะยาว ไม่ใช่การันตีผลการเทรดเพียง 1 ครั้ง แม้เกณฑ์ขั้นต่ำตาม Central Limit Theorem จะอยู่ที่ <code>N ≥ 30</code> แต่ในตลาดการเงินที่ Win Rate ใกล้ 50% (เช่น 53%–55%) <strong>ควรทำซ้ำอย่างน้อย <code>100 – 300+</code> เทรดขึ้นไป</strong> ผลลัพธ์รวมจึงจะเริ่มลู่เข้าหา EV</li>
+          <li><strong>ข้อจำกัดสำคัญ:</strong> (1) <em>Probability Calibration</em> ค่าความน่าจะเป็นจากโมเดลอาจไม่ตรงกับความจริง 100% (2) <em>Trading Fee &amp; Slippage</em> มีผลสูงในกรอบ 1 ชม. (3) <em>Market Regime Shift</em> ตลาดเปลี่ยนสภาวะ (Bull / Bear / Sideways) ได้ตลอดเวลา</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- Section 3: 60-Hour Chart -->
+    <div id="chartSection" class="card hidden">
+      <h2>Latest 60-Hour BTCUSDT Close Price</h2>
+      <div id="chartMeta" class="subtitle" style="margin-bottom: 10px;"></div>
+      <svg id="priceChart" class="chart" viewBox="0 0 900 220" preserveAspectRatio="none"></svg>
+    </div>
+
+    <!-- Section 4: Active Model Evaluation -->
+    <div class="card">
+      <h2>Active Model Evaluation (Holdout Test Set)</h2>
+      <div class="grid-4" id="reportMetrics" style="grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));">
+        <div class="metric"><div class="metric-label">Active Model</div><div class="metric-val" id="rModel">-</div></div>
+        <div class="metric"><div class="metric-label">Test Accuracy</div><div class="metric-val" id="rAcc">-</div></div>
+        <div class="metric"><div class="metric-label">Test Precision</div><div class="metric-val" id="rPrec">-</div></div>
+        <div class="metric"><div class="metric-label">Test F1-Score</div><div class="metric-val" id="rF1">-</div></div>
+        <div class="metric"><div class="metric-label">Test Brier Score (↓)</div><div class="metric-val" id="rBrier">-</div></div>
+      </div>
+
+      <details style="margin-top: 16px;">
+        <summary style="cursor: pointer; color: var(--muted); font-size: 0.9rem;">
+          ดูผลเปรียบเทียบ 4 โมเดลจากการคัดเลือก (TimeSeriesSplit Benchmark)
+        </summary>
+        <table>
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Mean CV Accuracy</th>
+              <th>Mean Precision</th>
+              <th>Mean F1-Score</th>
+              <th>Mean Brier Score (↓)</th>
+            </tr>
+          </thead>
+          <tbody id="cvTableBody"></tbody>
+        </table>
+      </details>
+    </div>
+  </div>
+
+  <script>
+    let currentWinProb = 0.5;
+
+    function formatThaiAndUtc(utcStr) {
+      const iso = utcStr.replace(" ", "T") + "Z";
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return utcStr;
+      const th = new Date(d.getTime() + 7 * 3600 * 1000);
+      const pad = n => String(n).padStart(2, "0");
+      const thStr = `${th.getUTCFullYear()}-${pad(th.getUTCMonth() + 1)}-${pad(th.getUTCDate())} ${pad(th.getUTCHours())}:${pad(th.getUTCMinutes())} น.`;
+      const utcShort = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+      return `${thStr} (${utcShort})`;
+    }
+
+    function updateLogProgress(count) {
+      const n = Number(count) || 0;
+      const pct = Math.min((n / 300) * 100, 100).toFixed(1);
+      document.getElementById("logProgressText").innerHTML =
+        `Live Predictions Logged in MySQL: <strong>${n} / 300</strong> (${pct}% ของเกณฑ์ Law of Large Numbers)`;
+    }
+
+    async function loadReport() {
+      try {
+        const res = await fetch("/api/report");
+        if (!res.ok) return;
+        const data = await res.json();
+        document.getElementById("rModel").textContent = data.best_model_name;
+        document.getElementById("rAcc").textContent = (data.test_set_results.accuracy * 100).toFixed(2) + "%";
+        document.getElementById("rPrec").textContent = (data.test_set_results.precision * 100).toFixed(2) + "%";
+        document.getElementById("rF1").textContent = (data.test_set_results.f1_score * 100).toFixed(2) + "%";
+        const testBrier = data.test_set_results.brier_score;
+        document.getElementById("rBrier").textContent = testBrier !== undefined ? testBrier.toFixed(4) : "N/A";
+
+        const rows = Object.entries(data.cv_results)
+          .map(([name, m]) => ({ name, ...m }))
+          .sort((a, b) => (b.mean_accuracy - a.mean_accuracy) || ((a.mean_brier_score ?? 1) - (b.mean_brier_score ?? 1)));
+
+        const tbody = document.getElementById("cvTableBody");
+        tbody.innerHTML = rows.map(r => `
+          <tr>
+            <td>${r.name}</td>
+            <td>${(r.mean_accuracy * 100).toFixed(2)}%</td>
+            <td>${(r.mean_precision * 100).toFixed(2)}%</td>
+            <td>${r.mean_f1 !== undefined ? (r.mean_f1 * 100).toFixed(2) + "%" : "N/A"}</td>
+            <td>${r.mean_brier_score !== undefined ? r.mean_brier_score.toFixed(4) : "N/A"}</td>
+          </tr>
+        `).join("");
+        if (data.logged_predictions_count !== undefined) {
+          updateLogProgress(data.logged_predictions_count);
+        }
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    async function runPrediction() {
+      const btn = document.getElementById("predictBtn");
+      const status = document.getElementById("statusText");
+      const errorBox = document.getElementById("errorText");
+      const saveToDb = document.getElementById("saveToDb").checked;
+
+      btn.disabled = true;
+      status.textContent = "Fetching 60h candles from Binance & running model...";
+      errorBox.textContent = "";
+
+      try {
+        const res = await fetch("/api/predict", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ save_to_db: saveToDb }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Request failed");
+
+        const p = data.prediction;
+        document.getElementById("predictionSection").classList.remove("hidden");
+        document.getElementById("evSection").classList.remove("hidden");
+        document.getElementById("chartSection").classList.remove("hidden");
+
+        document.getElementById("mTime").textContent = formatThaiAndUtc(p.latest_candle_time);
+        document.getElementById("mPrice").textContent = "$" + p.latest_close_price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+        const dirEl = document.getElementById("mDir");
+        dirEl.textContent = p.predicted_direction;
+        dirEl.className = "metric-val " + (p.target_signal === 1 ? "up" : "down");
+
+        const winConf = Math.max(p.confidence_up_percent, p.confidence_down_percent);
+        currentWinProb = winConf / 100.0;
+        document.getElementById("mConf").textContent = winConf.toFixed(2) + "%";
+
+        document.getElementById("upPctText").textContent = p.confidence_up_percent.toFixed(2) + "%";
+        document.getElementById("downPctText").textContent = p.confidence_down_percent.toFixed(2) + "%";
+        document.getElementById("upBar").style.width = p.confidence_up_percent + "%";
+        document.getElementById("downBar").style.width = p.confidence_down_percent + "%";
+
+        recalcEV();
+        renderChart(data.klines);
+        updateLogProgress(data.logged_predictions_count);
+        const sourceLabel = p.source === "mysql_cache" ? "MySQL Cache (0 API calls)" : "Binance API";
+        status.textContent = `Updated (${sourceLabel}).`;
+      } catch (err) {
+        errorBox.textContent = "Error: " + err.message;
+        status.textContent = "";
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function recalcEV() {
+      const capital = parseFloat(document.getElementById("evCapital").value) || 0;
+      const risk = parseFloat(document.getElementById("evRisk").value) || 0;
+      const rr = parseFloat(document.getElementById("evRR").value) || 0;
+      const fee = parseFloat(document.getElementById("evFee").value) || 0;
+      const nTrades = parseInt(document.getElementById("evTrades").value, 10) || 0;
+
+      const pWin = currentWinProb;
+      const pLoss = 1 - pWin;
+      const reward = risk * rr;
+      const evPct = (pWin * reward) - (pLoss * risk) - fee;
+      const evUsdt = capital * (evPct / 100);
+      const projUsdt = evUsdt * nTrades;
+
+      document.getElementById("evWinProb").textContent = (pWin * 100).toFixed(2) + "%";
+      const evEl = document.getElementById("evPerTrade");
+      evEl.textContent = `${evPct >= 0 ? "+" : ""}${evPct.toFixed(4)}% (${evUsdt >= 0 ? "+" : ""}${evUsdt.toFixed(2)} USDT)`;
+      evEl.className = "metric-val " + (evPct >= 0 ? "up" : "down");
+
+      const projEl = document.getElementById("evProjected");
+      projEl.textContent = `${projUsdt >= 0 ? "+" : ""}${projUsdt.toFixed(2)} USDT`;
+      projEl.className = "metric-val " + (projUsdt >= 0 ? "up" : "down");
+    }
+
+    function renderChart(klines) {
+      if (!klines || klines.length < 2) return;
+      const svg = document.getElementById("priceChart");
+      const prices = klines.map(k => k.close);
+      const minP = Math.min(...prices);
+      const maxP = Math.max(...prices);
+      const span = maxP - minP || 1;
+
+      const w = 900, h = 220, pad = 16;
+      const points = klines.map((k, i) => {
+        const x = pad + (i / (klines.length - 1)) * (w - pad * 2);
+        const y = (h - pad) - ((k.close - minP) / span) * (h - pad * 2);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(" ");
+
+      svg.innerHTML = `
+        <polyline fill="none" stroke="#f59e0b" stroke-width="2.5" points="${points}" />
+      `;
+      document.getElementById("chartMeta").textContent =
+        `Range (เวลาไทย): ${formatThaiAndUtc(klines[0].open_time)} → ${formatThaiAndUtc(klines[klines.length - 1].open_time)} | Low: $${minP.toLocaleString()} | High: $${maxP.toLocaleString()}`;
+    }
+
+    loadReport();
+  </script>
+</body>
+</html>

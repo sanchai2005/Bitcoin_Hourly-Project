@@ -1,0 +1,86 @@
+{
+    "best_model_name": "CatBoost",
+    "cv_results": {
+        "LogisticRegression": {
+            "mean_accuracy": 0.5194,
+            "mean_precision": 0.5197,
+            "mean_f1": 0.5082,
+            "mean_brier_score": 0.25,
+            "fold_accuracies": [
+                0.5361,
+                0.5045,
+                0.5038,
+                0.5293,
+                0.5233
+            ]
+        },
+        "RandomForest": {
+            "mean_accuracy": 0.5202,
+            "mean_precision": 0.5214,
+            "mean_f1": 0.5009,
+            "mean_brier_score": 0.2496,
+            "fold_accuracies": [
+                0.5165,
+                0.512,
+                0.5211,
+                0.5293,
+                0.5218
+            ]
+        },
+        "XGBoost": {
+            "mean_accuracy": 0.5214,
+            "mean_precision": 0.5229,
+            "mean_f1": 0.5046,
+            "mean_brier_score": 0.2516,
+            "fold_accuracies": [
+                0.512,
+                0.5105,
+                0.5293,
+                0.5361,
+                0.5188
+            ]
+        },
+        "CatBoost": {
+            "mean_accuracy": 0.5214,
+            "mean_precision": 0.523,
+            "mean_f1": 0.5004,
+            "mean_brier_score": 0.2505,
+            "fold_accuracies": [
+                0.5218,
+                0.518,
+                0.5143,
+                0.5444,
+                0.5083
+            ]
+        }
+    },
+    "test_set_results": {
+        "accuracy": 0.506,
+        "precision": 0.4811,
+        "f1_score": 0.5085,
+        "brier_score": 0.2502
+    },
+    "feature_names": [
+        "volume",
+        "quote_asset_volume",
+        "number_of_trades",
+        "taker_buy_base_volume",
+        "taker_buy_quote_volume",
+        "return_1h",
+        "return_3h",
+        "return_6h",
+        "return_24h",
+        "close_vs_ema9",
+        "close_vs_ema21",
+        "close_vs_ema50",
+        "rsi_14",
+        "macd_line",
+        "macd_signal",
+        "macd_hist",
+        "bb_pct_b",
+        "taker_buy_ratio",
+        "volume_ratio_20",
+        "body_size",
+        "high_low_range"
+    ]
+}

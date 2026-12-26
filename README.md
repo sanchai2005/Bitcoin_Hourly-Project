@@ -1,12 +1,14 @@
 # 🚀 Bitcoin (BTC) Next-Hour Price Direction Prediction
 
-ระบบ Machine Learning สำหรับพยากรณ์ทิศทางราคา Bitcoin (BTCUSDT) รายชั่วโมง ว่าใน **1 ชั่วโมงถัดไปราคาจะปิด "ขึ้น (1)" หรือ "ลง (0)"** ออกแบบตามมาตรฐาน **Production MLOps Architecture**
+> 🌐 **Language:** [ภาษาไทย](README.md) | [English](README.en.md)
+
+ระบบ Machine Learning สำหรับพยากรณ์ทิศทางราคา Bitcoin (BTCUSDT) รายชั่วโมง ว่าใน **1 ชั่วโมงถัดไปราคาจะปิด "ขึ้น (1)" หรือ "ลง (0)"** ออกแบบเป็นโมดูลแยกส่วน (Modular Pipeline) พร้อมฐานข้อมูล MySQL และหน้าเว็บ FastAPI
 
 ---
 
 ## 📌 สถาปัตยกรรมระบบ (System Architecture)
 
-```
+``` 
 [Binance Public API]
          │ (ดึงแท่งเทียน 1 ชม.)
          ▼

@@ -26,7 +26,7 @@ class PredictRequest(BaseModel):
 
 @app.get("/")
 def serve_home():
-    """เสิร์ฟหน้าเว็บ Dashboard หลัก"""
+    """Serve the main web dashboard."""
     index_path = os.path.join(STATIC_DIR, "index.html")
     if not os.path.exists(index_path):
         raise HTTPException(status_code=404, detail="static/index.html not found")
@@ -35,13 +35,13 @@ def serve_home():
 
 @app.get("/health")
 def health_check():
-    """ตรวจสอบสถานะ API"""
+    """Health check endpoint."""
     return {"status": "ok"}
 
 
 @app.get("/api/report")
 def get_model_report():
-    """อ่านผลประเมินโมเดลจาก artifacts/model_evaluation_report.json"""
+    """Load model evaluation metrics from artifacts/model_evaluation_report.json."""
     if not os.path.exists(REPORT_PATH):
         raise HTTPException(
             status_code=404,
@@ -55,7 +55,7 @@ def get_model_report():
 
 @app.post("/api/predict")
 def predict_next_hour(req: PredictRequest):
-    """เช็ค MySQL Cache ก่อน ถ้ายังไม่มีแท่งล่าสุดค่อยดึงจาก Binance API และทำนายผล"""
+    """Check MySQL cache first; if missing, fetch from Binance API and run prediction."""
     try:
         pipeline = PredictPipeline()
         prediction, df_recent = pipeline.predict_with_klines(save_to_db=req.save_to_db)

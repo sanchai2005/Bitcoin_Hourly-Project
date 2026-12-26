@@ -1,15 +1,13 @@
 import sys
 from src.logger import logging
 
+
 def error_message_detail(error, error_detail: sys):
     """
-    ฟังก์ชันช่วยดึงข้อมูลข้อผิดพลาด:
-    - หาชื่อไฟล์ที่เกิด Error
-    - หาเลขบรรทัดที่เกิด Error
-    - นำข้อความ error มารวมกันเพื่อให้อ่านและแก้ปัญหาได้ง่าย
+    Build a detailed error message including the script filename and line number.
     """
     _, _, exc_tb = error_detail.exc_info()
-    
+
     if exc_tb is None:
         return str(error)
 
@@ -25,8 +23,7 @@ def error_message_detail(error, error_detail: sys):
 
 class CustomException(Exception):
     """
-    Custom Exception คลาสสำหรับโปรเจกต์
-    เมื่อเกิดข้อผิดพลาด จะส่งข้อความที่มีรายละเอียดทั้งชื่อไฟล์และเลขบรรทัด
+    Project-wide custom exception that formats traceback file and line details.
     """
     def __init__(self, error_message, error_detail: sys):
         super().__init__(error_message)
@@ -38,7 +35,7 @@ class CustomException(Exception):
 
 if __name__ == "__main__":
     try:
-        # ทดสอบการทำงานด้วยการหารด้วยศูนย์
+        # Test exception handling with division by zero
         a = 1 / 0
     except Exception as e:
         logging.info("Divide by zero test error")

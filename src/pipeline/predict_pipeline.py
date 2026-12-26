@@ -13,12 +13,11 @@ from src.components.data_transformation import DataTransformation
 
 class PredictPipeline:
     """
-    ท่อการทำนายผลสด (Predict Pipeline / Inference Pipeline):
-    ทำหน้าที่สำหรับรันทุกๆ 1 ชั่วโมง เมื่อแท่งเทียนล่าสุดปิด:
-    1. ดึงข้อมูล 60 แท่งล่าสุด (เพื่อให้พอคำนวณ EMA 50 และ RSI 14)
-    2. คำนวณ Features ทางเทคนิคของแท่งล่าสุด
-    3. โหลดสมองโมเดลที่เทรนเสร็จแล้วจาก artifacts/model.pkl
-    4. ทำนายทิศทางราคาใน 1 ชม. ถัดไป (1 = ขึ้น, 0 = ลง) พร้อมความน่าจะเป็น (%)
+    Hourly inference pipeline:
+    1. Check MySQL read-through cache for the latest 60 closed candles and logged prediction
+    2. If cache miss, fetch recent candles from Binance and save closed candles to MySQL
+    3. Load artifacts/model.pkl, align feature columns, and predict next-hour direction
+    4. Save the prediction into prediction_logs for future backtesting
     """
     def __init__(self):
         self.model_path = os.path.join("artifacts", "model.pkl")
@@ -26,8 +25,8 @@ class PredictPipeline:
 
     def save_prediction_log(self, candle_time: str, current_close: float, pred_class: int, prob_up: float, prob_down: float) -> None:
         """
-        บันทึกผลคำทำนายลงตาราง prediction_logs ใน MySQL
-        ใช้ UNIQUE KEY ที่ candle_time เพื่อไม่ให้บันทึกซ้ำในชั่วโมงเดียวกัน
+        Upsert the hourly prediction into MySQL (prediction_logs) using candle_time as UNIQUE key
+        so repeated calls within the same hour do not create duplicate rows.
         """
         engine = get_db_engine()
         create_sql = text("""
@@ -72,9 +71,8 @@ class PredictPipeline:
 
     def get_cached_from_mysql(self, expected_candle_time: str) -> tuple:
         """
-        Read-Through Cache:
-        ตรวจสอบใน MySQL ก่อนว่ามีข้อมูลแท่งปิดล่าสุด (expected_candle_time) ครบ 60 แท่ง
-        และมีผลทำนายใน prediction_logs แล้วหรือยัง เพื่อลดการยิง Binance API ซ้ำ
+        Read-through cache: check MySQL for the latest 60 closed candles up to expected_candle_time
+        and an existing prediction_logs entry to avoid redundant Binance API calls.
         """
         try:
             engine = get_db_engine()
@@ -100,7 +98,7 @@ class PredictPipeline:
             if latest_db_time != expected_candle_time:
                 return None, None
 
-            # เช็คว่ามีผลทำนายของ candle_time นี้ใน prediction_logs แล้วหรือยัง
+            # Check if a prediction for this candle_time is already logged
             pred_query = text("""
                 SELECT candle_time, current_close, predicted_signal, confidence_up, confidence_down
                 FROM prediction_logs
@@ -133,10 +131,7 @@ class PredictPipeline:
 
     def predict_with_klines(self, df_recent: pd.DataFrame = None, save_to_db: bool = True) -> tuple:
         """
-        ทำนายทิศทางชั่วโมงถัดไป พร้อมคืนค่า (result_dict, df_klines_60)
-        1. ถ้าไม่ได้ส่ง df_recent เข้ามา และ save_to_db=True -> เช็ค MySQL Cache ก่อน
-        2. ถ้า Cache Miss -> ดึงจาก Binance API และบันทึกแท่งที่ปิดแล้วลง MySQL
-        3. คำนวณ Indicators และทำนายผลจากโมเดล + บันทึกลง prediction_logs
+        Predict next-hour direction and return (result_dict, df_klines_60).
         """
         try:
             logging.info("Starting Next-Hour Prediction Pipeline...")
@@ -145,7 +140,7 @@ class PredictPipeline:
             latest_closed_open = (now_utc.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
             source = "provided_df"
 
-            # ขั้นตอนที่ 1: เช็ค MySQL Cache ก่อน (เมื่อไม่ได้ส่ง DataFrame เข้ามาเอง)
+            # Step 1: Check MySQL cache when no DataFrame is provided
             if df_recent is None:
                 if save_to_db:
                     df_cached, cached_result = self.get_cached_from_mysql(latest_closed_open)
@@ -168,16 +163,15 @@ class PredictPipeline:
                         except Exception as db_err:
                             logging.warning(f"Could not save klines to MySQL (continuing prediction): {db_err}")
 
-            # ขั้นตอนที่ 2: คำนวณ Technical Indicators
+            # Step 2: Compute technical indicators and select the latest candle
             transformation = DataTransformation()
             df_features = transformation.add_technical_indicators(df_recent)
 
-            # เลือกเฉพาะแท่งเทียนล่าสุด (แถวสุดท้าย) มาทำนาย
             latest_row = df_features.iloc[[-1]].copy()
             latest_time = pd.Timestamp(latest_row["open_time"].iloc[0]).strftime("%Y-%m-%d %H:%M:%S")
             latest_close = float(latest_row["close"].iloc[0])
 
-            # จัดเรียงคอลัมน์ให้ตรงกับ feature_names ที่ใช้ตอนเทรนโมเดล
+            # Align feature columns with those recorded during training
             if os.path.exists(self.report_path):
                 with open(self.report_path, "r", encoding="utf-8") as f:
                     report = json.load(f)
@@ -191,11 +185,11 @@ class PredictPipeline:
                 drop_cols = ["open_time", "close_time", "next_close", "target"]
                 features_for_pred = latest_row.drop(columns=[col for col in drop_cols if col in latest_row.columns])
 
-            # ขั้นตอนที่ 3: โหลดโมเดลจาก artifacts/model.pkl
+            # Step 3: Load the trained model
             logging.info(f"Loading trained model from {self.model_path}")
             model = load_object(self.model_path)
 
-            # ขั้นตอนที่ 4: ทำนายผล (Direction & Probabilities)
+            # Step 4: Predict direction and probabilities
             pred_class = int(model.predict(features_for_pred)[0])
 
             if hasattr(model, "predict_proba"):
@@ -206,7 +200,7 @@ class PredictPipeline:
                 prob_down = 0.0 if pred_class == 1 else 100.0
                 prob_up = 100.0 if pred_class == 1 else 0.0
 
-            # บันทึกผลคำทำนายลง prediction_logs เพื่อใช้ทำ Backtest ย้อนหลัง
+            # Log prediction to MySQL for future backtesting
             if save_to_db:
                 try:
                     self.save_prediction_log(latest_time, latest_close, pred_class, prob_up, prob_down)
@@ -232,9 +226,8 @@ class PredictPipeline:
 
     def get_recent_5h_evaluation(self, df_recent: pd.DataFrame, save_to_db: bool = True) -> dict:
         """
-        ประเมินผลงานย้อนหลัง 5 ชั่วโมงล่าสุดที่มีราคาปิดแท่งถัดไปให้ตรวจคำตอบแล้ว:
-        - ถ้าชั่วโมงนั้นมีบันทึกใน MySQL (prediction_logs) จะดึงค่าที่เคยทำนายจริงมาแสดง
-        - ถ้ายังไม่ครบ 5 ชม. จะใช้โมเดลปัจจุบันคำนวณย้อนหลัง (Model Replay) เติมให้ครบ
+        Evaluate the last 5 closed candles that have an actual next-hour close price,
+        using saved prediction_logs when available and model replay otherwise.
         """
         if df_recent is None or len(df_recent) < 6:
             return {"items": [], "correct_count": 0, "total_count": 0, "hit_rate_percent": 0.0}
@@ -242,7 +235,6 @@ class PredictPipeline:
         transformation = DataTransformation()
         df_features = transformation.add_technical_indicators(df_recent)
 
-        # ดึง feature_names ที่ใช้ตอนเทรน
         expected_cols = None
         if os.path.exists(self.report_path):
             with open(self.report_path, "r", encoding="utf-8") as f:
@@ -251,7 +243,6 @@ class PredictPipeline:
         drop_cols = ["open_time", "close_time", "next_close", "target"]
         model = load_object(self.model_path)
 
-        # เช็คประวัติที่มีใน prediction_logs
         logged_map = {}
         if save_to_db:
             try:
@@ -322,7 +313,6 @@ class PredictPipeline:
                 "source": record_source,
             })
 
-        # เรียงจากชั่วโมงล่าสุดไปเก่าสุด
         items.reverse()
         correct_count = sum(1 for x in items if x["is_correct"])
         total_count = len(items)
@@ -336,7 +326,7 @@ class PredictPipeline:
         }
 
     def get_prediction_log_count(self) -> int:
-        """นับจำนวนผลทำนายที่บันทึกไว้จริงในตาราง prediction_logs เพื่อติดตามเกณฑ์ N=300"""
+        """Count total logged predictions in prediction_logs to track N=300 progress."""
         try:
             engine = get_db_engine()
             with engine.connect() as conn:
@@ -347,7 +337,7 @@ class PredictPipeline:
 
     def predict_next_hour(self, df_recent: pd.DataFrame = None, save_to_db: bool = True) -> dict:
         """
-        ฟังก์ชันทำนายทิศทางราคาชั่วโมงถัดไป (คืนค่าเฉพาะ dict ผลคำนาย)
+        Predict next-hour direction and return only the prediction result dictionary.
         """
         result, _ = self.predict_with_klines(df_recent=df_recent, save_to_db=save_to_db)
         return result

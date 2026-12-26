@@ -8,11 +8,10 @@ from src.components.model_trainer import ModelTrainer
 
 class TrainPipeline:
     """
-    ท่อการฝึกสอนโมเดล (Train Pipeline / Orchestrator):
-    ทำหน้าที่เป็นผู้กำกับกลาง ควบคุมการทำงานตั้งแต่ต้นจนจบ:
-    1. Data Ingestion: ดึงข้อมูลจาก Binance เก็บลง MySQL
-    2. Data Transformation: ดึงจาก MySQL คำนวณ Features และ Target
-    3. Model Trainer: ประเมินโมเดลด้วย TimeSeriesSplit และเซฟ artifacts/model.pkl
+    Training pipeline orchestrator:
+    1. Data Ingestion: Fetch Binance klines and upsert into MySQL
+    2. Data Transformation: Load from MySQL, engineer features, and split chronologically
+    3. Model Trainer: Benchmark models with TimeSeriesSplit and save artifacts/model.pkl
     """
     def __init__(self):
         pass
@@ -21,19 +20,19 @@ class TrainPipeline:
         try:
             logging.info("========== Starting Training Pipeline ==========")
 
-            # ขั้นตอนที่ 1: Data Ingestion (ดึง Binance บันทึกลง MySQL ทันที)
+            # Step 1: Data Ingestion (Database-first)
             logging.info(">>> Step 1: Initiating Data Ingestion (DB-First)...")
             ingestion = DataIngestion()
             table_name = ingestion.initiate_data_ingestion()
             logging.info(f">>> Step 1 Completed. Data persisted to MySQL table: [{table_name}]")
 
-            # ขั้นตอนที่ 2: Data Transformation (ดึงข้อมูลออกจาก MySQL มาสร้าง Features)
+            # Step 2: Data Transformation (Load from MySQL)
             logging.info(f">>> Step 2: Initiating Data Transformation from MySQL table [{table_name}]...")
             transformation = DataTransformation()
             train_path, test_path = transformation.initiate_data_transformation(table_name=table_name)
             logging.info(f">>> Step 2 Completed. Train: {train_path}, Test: {test_path}")
 
-            # ขั้นตอนที่ 3: Model Training
+            # Step 3: Model Training
             logging.info(">>> Step 3: Initiating Model Training with TimeSeriesSplit...")
             trainer = ModelTrainer()
             evaluation_report = trainer.initiate_model_trainer(train_path, test_path)

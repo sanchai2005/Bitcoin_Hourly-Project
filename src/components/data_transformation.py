@@ -11,7 +11,7 @@ from src.utils import get_db_engine, save_object
 @dataclass
 class DataTransformationConfig:
     """
-    คลาส Configuration สำหรับเก็บ Path ของไฟล์ที่ผ่านการ Transform แล้ว
+    Configuration for processed dataset output paths.
     """
     processed_train_path: str = os.path.join("data", "processed", "train.csv")
     processed_test_path: str = os.path.join("data", "processed", "test.csv")
@@ -20,19 +20,15 @@ class DataTransformationConfig:
 
 class DataTransformation:
     """
-    คลาสสำหรับ:
-    1. อ่านข้อมูลดิบ (Raw Klines) จากตารางใน MySQL
-    2. ทำ Feature Engineering (สร้างตัวชี้วัดทางเทคนิค: RSI, MACD, EMA, Taker Ratio)
-    3. สร้างตัวแปรเป้าหมาย Target (1 = ราคาขึ้นใน 1 ชม. ถัดไป, 0 = ราคาลง)
-    4. แบ่งชุดข้อมูลตามลำดับเวลา (Time-series Split: Train / Test) โดยไม่สลับลำดับ
+    Load raw klines from MySQL, compute technical and orderflow indicators,
+    create the next-hour binary target, and split chronologically into train/test sets.
     """
     def __init__(self):
         self.transformation_config = DataTransformationConfig()
 
     def load_data_from_db(self, table_name: str = "btc_hourly_klines") -> pd.DataFrame:
         """
-        ขั้นตอนที่ 1: ดึงข้อมูลดิบจาก MySQL เข้าสู่ Pandas DataFrame
-        โดยเรียงลำดับตาม open_time จากอดีตไปปัจจุบัน
+        Load raw klines from MySQL ordered chronologically by open_time.
         """
         try:
             logging.info(f"Loading raw data from MySQL table: {table_name}")
@@ -50,41 +46,32 @@ class DataTransformation:
 
     def add_technical_indicators(self, df: pd.DataFrame) -> pd.DataFrame:
         """
-        ขั้นตอนที่ 2: สร้าง Features ทางเทคนิค (Technical Indicators)
-        คำนวณด้วย Pandas และ NumPy โดยตรง (ไม่พึ่งพา External Library ที่ติดตั้งยาก)
+        Compute technical and orderflow features using Pandas and NumPy.
         """
         try:
             logging.info("Calculating technical indicators and features...")
             data = df.copy()
 
-            # ตรวจสอบและแปลง open_time เป็น Datetime
+            # Ensure open_time is datetime
             if not pd.api.types.is_datetime64_any_dtype(data["open_time"]):
                 data["open_time"] = pd.to_datetime(data["open_time"])
 
-            # -------------------------------------------------------------
-            # 1. Price Returns (ผลตอบแทนย้อนหลังในกรอบเวลาต่างๆ)
-            # -------------------------------------------------------------
-            # ผลตอบแทน 1 ชม., 3 ชม., 6 ชม., 24 ชม.
+            # 1. Lagged price returns (1h, 3h, 6h, 24h)
             data["return_1h"] = data["close"].pct_change(1)
             data["return_3h"] = data["close"].pct_change(3)
             data["return_6h"] = data["close"].pct_change(6)
             data["return_24h"] = data["close"].pct_change(24)
 
-            # -------------------------------------------------------------
-            # 2. Moving Averages (EMA 9, 21, 50 เพื่อจับแนวโน้มสั้น-กลาง)
-            # -------------------------------------------------------------
+            # 2. Exponential Moving Averages (EMA 9, 21, 50) and price spreads
             data["ema_9"] = data["close"].ewm(span=9, adjust=False).mean()
             data["ema_21"] = data["close"].ewm(span=21, adjust=False).mean()
             data["ema_50"] = data["close"].ewm(span=50, adjust=False).mean()
 
-            # ระยะห่างของราคาเทียบกับเส้น EMA (Price vs EMA Spread %)
             data["close_vs_ema9"] = (data["close"] - data["ema_9"]) / data["ema_9"]
             data["close_vs_ema21"] = (data["close"] - data["ema_21"]) / data["ema_21"]
             data["close_vs_ema50"] = (data["close"] - data["ema_50"]) / data["ema_50"]
 
-            # -------------------------------------------------------------
-            # 3. RSI (Relative Strength Index 14) วัดภาวะซื้อมาก/ขายมากเกินไป
-            # -------------------------------------------------------------
+            # 3. Relative Strength Index (RSI 14)
             delta = data["close"].diff()
             gain = delta.clip(lower=0)
             loss = -1 * delta.clip(upper=0)
@@ -93,37 +80,27 @@ class DataTransformation:
             rs = avg_gain / (avg_loss + 1e-9)
             data["rsi_14"] = 100 - (100 / (1 + rs))
 
-            # -------------------------------------------------------------
-            # 4. MACD (Moving Average Convergence Divergence)
-            # -------------------------------------------------------------
+            # 4. MACD (12, 26, 9)
             ema_fast = data["close"].ewm(span=12, adjust=False).mean()
             ema_slow = data["close"].ewm(span=26, adjust=False).mean()
             data["macd_line"] = ema_fast - ema_slow
             data["macd_signal"] = data["macd_line"].ewm(span=9, adjust=False).mean()
             data["macd_hist"] = data["macd_line"] - data["macd_signal"]
 
-            # -------------------------------------------------------------
-            # 5. Bollinger Bands (20 periods, 2 std) วัดความผันผวนของราคา
-            # -------------------------------------------------------------
+            # 5. Bollinger Bands (20 periods, 2 std) and %B position
             bb_mid = data["close"].rolling(window=20).mean()
             bb_std = data["close"].rolling(window=20).std()
             data["bb_upper"] = bb_mid + (bb_std * 2)
             data["bb_lower"] = bb_mid - (bb_std * 2)
-            # Bollinger %B: ตำแหน่งราคาเทียบกับกรอบบน-ล่าง
             data["bb_pct_b"] = (data["close"] - data["bb_lower"]) / ((data["bb_upper"] - data["bb_lower"]) + 1e-9)
 
-            # -------------------------------------------------------------
-            # 6. Volume & Order Flow Dynamics (เฉพาะตลาดคริปโต)
-            # -------------------------------------------------------------
-            # Taker Buy Ratio = สัดส่วนการเคาะซื้อ (Aggressive Buy) เทียบกับ Volume รวม
+            # 6. Volume and orderflow dynamics
+            # Taker buy ratio measures aggressive market buy share of total volume
             data["taker_buy_ratio"] = data["taker_buy_base_volume"] / (data["volume"] + 1e-9)
-            # การเปลี่ยนแปลงของ Volume เทียบกับค่าเฉลี่ย 20 ชม.
             vol_ma_20 = data["volume"].rolling(window=20).mean()
             data["volume_ratio_20"] = data["volume"] / (vol_ma_20 + 1e-9)
 
-            # -------------------------------------------------------------
-            # 7. Price Action (ความยาวไส้เทียนและขนาดของแท่งเทียน)
-            # -------------------------------------------------------------
+            # 7. Candlestick price action ratios
             data["body_size"] = (data["close"] - data["open"]) / data["open"]
             data["high_low_range"] = (data["high"] - data["low"]) / data["low"]
 
@@ -136,27 +113,19 @@ class DataTransformation:
 
     def create_target_variable(self, df: pd.DataFrame) -> pd.DataFrame:
         """
-        ขั้นตอนที่ 3: สร้างตัวแปร Target สำหรับการทำนายทิศทางราคาใน 1 ชม. ถัดไป
-        
-        สูตร:
-        next_close = ราคาปิดของแท่งถัดไป (t+1)
-        ถ้า next_close > close (t) -> target = 1 (ราคาขึ้น)
-        ถ้า next_close <= close (t) -> target = 0 (ราคาลงหรือเท่าเดิม)
+        Create the binary classification target for next-hour price direction:
+        1 if next_close > close, else 0.
         """
         try:
             logging.info("Creating target variable: next-hour price direction (1=Up, 0=Down)")
             data = df.copy()
 
-            # ดึงราคาปิดของชั่วโมงถัดไป (t+1) มาไว้ที่แท่งปัจจุบัน
+            # Shift next hour's close price onto the current row
             data["next_close"] = data["close"].shift(-1)
-
-            # สร้าง Target แบบ Binary Classification
             data["target"] = (data["next_close"] > data["close"]).astype(int)
 
-            # แท่งเทียนล่าสุดจะยังไม่รู้ราคาในอนาคต (next_close เป็น NaN) จึงต้องตัดแถวสุดท้ายออก
+            # Drop the last row (future close is unknown) and initial NaN rows from rolling windows
             data = data.iloc[:-1].copy()
-
-            # ตัดแถวแรกๆ ที่เกิด NaN จากการคำนวณ Rolling Indicator (เช่น EMA 50, Return 24)
             data.dropna(inplace=True)
             data.reset_index(drop=True, inplace=True)
 
@@ -169,8 +138,7 @@ class DataTransformation:
 
     def split_data_by_time(self, df: pd.DataFrame, test_ratio: float = 0.2):
         """
-        ขั้นตอนที่ 4: การแบ่งข้อมูลตามลำดับเวลา (Time-based Train/Test Split)
-        *** สำคัญมาก: ห้ามสลับลำดับข้อมูล (Shuffle = False) เด็ดขาด เพื่อป้องกัน Data Leakage ***
+        Split data chronologically without shuffling to prevent future data leakage.
         """
         try:
             total_rows = len(df)
@@ -187,29 +155,20 @@ class DataTransformation:
 
     def initiate_data_transformation(self, table_name: str = "btc_hourly_klines") -> tuple:
         """
-        ฟังก์ชันหลักในการรันกระบวนการ Data Transformation ทั้งหมด:
-        1. ดึงข้อมูลดิบจาก MySQL table_name โดยตรง
-        2. คำนวณ Technical Indicators
-        3. สร้างตัวแปรเป้าหมาย Target (1=ขึ้น, 0=ลง)
-        4. ทำ Time-based Train-Test Split
-        5. บันทึกไฟล์ผลลัพธ์ลง data/processed/
+        Run the full transformation workflow:
+        1. Load raw klines from MySQL
+        2. Compute technical indicators
+        3. Create next-hour target variable
+        4. Split chronologically into train/test sets
+        5. Save processed CSVs to data/processed/
         """
         try:
-            # 1. ดึงข้อมูลจาก MySQL table_name โดยตรง
             raw_df = self.load_data_from_db(table_name=table_name)
-
-            # 2. คำนวณ Features
             df_with_features = self.add_technical_indicators(raw_df)
-
-            # 3. สร้าง Target
             df_final = self.create_target_variable(df_with_features)
-
-            # 4. แบ่งข้อมูล Train / Test
             train_df, test_df = self.split_data_by_time(df_final, test_ratio=0.2)
 
-            # 5. บันทึกลงโฟลเดอร์ data/processed/
             os.makedirs(os.path.dirname(self.transformation_config.processed_train_path), exist_ok=True)
-
             train_df.to_csv(self.transformation_config.processed_train_path, index=False, header=True)
             test_df.to_csv(self.transformation_config.processed_test_path, index=False, header=True)
 
@@ -226,6 +185,6 @@ class DataTransformation:
 if __name__ == "__main__":
     transformation = DataTransformation()
     train_path, test_path = transformation.initiate_data_transformation()
-    print(f"Data transformation completed successfully.")
+    print("Data transformation completed successfully.")
     print(f"Train dataset: {train_path}")
     print(f"Test dataset : {test_path}")

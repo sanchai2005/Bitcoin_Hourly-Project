@@ -6,15 +6,14 @@ from sqlalchemy import create_engine
 from src.exception import CustomException
 from src.logger import logging
 
-# โหลดตัวแปรสภาพแวดล้อมจากไฟล์ .env
+# Load environment variables from .env
 load_dotenv()
 
 
 def get_db_engine():
     """
-    สร้างและคืนค่า SQLAlchemy Database Engine สำหรับเชื่อมต่อ MySQL
-    โดยอ่านค่าคอนฟิกจากไฟล์ .env
-    รูปแบบ Connection String:
+    Create and return a SQLAlchemy engine for MySQL using credentials from .env.
+    Connection string format:
     mysql+pymysql://<user>:<password>@<host>:<port>/<dbname>
     """
     try:
@@ -24,9 +23,9 @@ def get_db_engine():
         port = os.getenv("DB_PORT", "3306")
         dbname = os.getenv("DB_NAME", "btc_db")
 
-        # สร้าง URL สำหรับเชื่อมต่อฐานข้อมูล
+        # Build the MySQL connection URL
         db_url = f"mysql+pymysql://{user}:{password}@{host}:{port}/{dbname}"
-        
+
         logging.info(f"Connecting to database at {host}:{port}/{dbname}")
         engine = create_engine(db_url)
         return engine
@@ -37,8 +36,7 @@ def get_db_engine():
 
 def save_object(file_path: str, obj: object) -> None:
     """
-    ฟังก์ชันสำหรับบันทึก Python Object (เช่น โมเดล ML, Preprocessor)
-    ลงเป็นไฟล์ไบนารี (.pkl)
+    Save a Python object (e.g., trained model or preprocessor) to a pickle (.pkl) file.
     """
     try:
         dir_path = os.path.dirname(file_path)
@@ -46,7 +44,7 @@ def save_object(file_path: str, obj: object) -> None:
 
         with open(file_path, "wb") as file_obj:
             pickle.dump(obj, file_obj)
-            
+
         logging.info(f"Object successfully saved to {file_path}")
 
     except Exception as e:
@@ -55,7 +53,7 @@ def save_object(file_path: str, obj: object) -> None:
 
 def load_object(file_path: str) -> object:
     """
-    ฟังก์ชันสำหรับโหลด Python Object จากไฟล์ไบนารี (.pkl)
+    Load a Python object from a pickle (.pkl) file.
     """
     try:
         if not os.path.exists(file_path):

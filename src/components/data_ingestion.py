@@ -13,31 +13,31 @@ from src.utils import get_db_engine
 @dataclass
 class DataIngestionConfig:
     """
-    คลาส Configuration สำหรับกำหนดค่าเริ่มต้นของการดึงข้อมูล
+    Configuration for data ingestion paths, MySQL table, and Binance API settings.
     """
     raw_data_path: str = os.path.join("data", "raw", "btc_hourly_raw.csv")
     table_name: str = "btc_hourly_klines"
     symbol: str = "BTCUSDT"
     interval: str = "1h"
-    limit: int = 1000         # Binance ให้ดึงได้สูงสุด 1,000 แท่งต่อ 1 Request
-    total_candles: int = 10000  # จำนวนแท่งเทียนรวมที่ต้องการดึงเมื่อรัน Ingestion (Pagination)
+    limit: int = 1000           # Binance allows up to 1,000 candles per request
+    total_candles: int = 10000  # Total historical candles to fetch via pagination
 
 
 class DataIngestion:
     """
-    คลาสสำหรับดึงข้อมูลแท่งเทียน BTC รายชั่วโมงจาก Binance API
-    และนำไปจัดเก็บลงใน MySQL Database พร้อมสำรองเป็นไฟล์ CSV
+    Fetch hourly BTC candlestick data from the Binance API
+    and store it in MySQL with a local CSV backup.
     """
     def __init__(self):
         self.ingestion_config = DataIngestionConfig()
 
     def fetch_binance_klines(self, symbol: str = None, interval: str = None, limit: int = None) -> pd.DataFrame:
         """
-        ฟังก์ชันดึงข้อมูลแท่งเทียน (Klines / Candlesticks) จาก Binance Public REST API
+        Fetch candlestick (klines) data from the Binance Public REST API.
         Endpoint: https://api.binance.com/api/v3/klines
 
-        รองรับการดึงมากกว่า 1,000 แท่งอัตโนมัติ (Pagination ด้วย endTime)
-        เช่น limit=10000 จะวนดึงทีละ 1,000 แท่งย้อนหลัง 10 รอบแล้วนำมาต่อกัน
+        Supports fetching more than 1,000 candles via endTime pagination
+        (e.g., limit=10000 fetches 10 batches of 1,000 candles backward).
         """
         symbol = symbol or self.ingestion_config.symbol
         interval = interval or self.ingestion_config.interval
@@ -68,15 +68,15 @@ class DataIngestion:
                 if not batch:
                     break
 
-                # นำข้อมูลรอบเก่ากว่ามาต่อด้านหน้า เพื่อรักษาลำดับเวลา
+                # Prepend older batch to keep chronological order
                 all_rows = batch + all_rows
-                # เลื่อน endTime ถอยหลังไป 1 ms ก่อนแท่งแรกของ batch นี้
+                # Move endTime 1 ms before the earliest candle in this batch
                 end_time = int(batch[0][0]) - 1
 
                 if len(batch) < params["limit"]:
                     break
 
-                # หน่วงเวลาเล็กน้อยป้องกัน Rate Limit
+                # Brief pause to respect API rate limits
                 if len(all_rows) < target_total:
                     time.sleep(0.1)
 
@@ -116,8 +116,8 @@ class DataIngestion:
 
     def ensure_klines_table(self, engine, table_name: str) -> None:
         """
-        สร้างตารางเก็บแท่งเทียนใน MySQL โดยตั้ง open_time เป็น PRIMARY KEY
-        เพื่อป้องกันข้อมูลเวลาเดียวกันซ้ำในระดับ Database Constraint
+        Create the MySQL klines table with open_time as PRIMARY KEY
+        to enforce uniqueness at the database level.
         """
         create_sql = text(f"""
             CREATE TABLE IF NOT EXISTS `{table_name}` (
@@ -139,10 +139,9 @@ class DataIngestion:
 
     def save_to_mysql(self, df: pd.DataFrame, table_name: str = None) -> None:
         """
-        ฟังก์ชันบันทึก DataFrame ลงฐานข้อมูล MySQL แบบ Upsert
-        - ใช้ open_time เป็น PRIMARY KEY
-        - ถ้า open_time ยังไม่มี -> INSERT แถวใหม่
-        - ถ้า open_time มีอยู่แล้ว -> UPDATE ค่าล่าสุด (ไม่เกิด Duplicate และอัปเดตแท่งที่ปิดแล้วได้)
+        Upsert DataFrame rows into MySQL using open_time as PRIMARY KEY.
+        - New open_time -> INSERT row
+        - Existing open_time -> UPDATE latest values (prevents duplicates)
         """
         table_name = table_name or self.ingestion_config.table_name
 
@@ -194,20 +193,20 @@ class DataIngestion:
 
     def initiate_data_ingestion(self) -> str:
         """
-        ฟังก์ชันหลักในการรันกระบวนการ Ingestion ทั้งหมด (Database-First):
-        1. ดึงข้อมูลแท่งเทียนจาก Binance API
-        2. บันทึกลง MySQL Database ทันที (เพื่อให้ข้อมูลปลอดภัย ไม่ต้องยิง API ซ้ำ)
-        3. สำรองข้อมูลเป็นไฟล์ CSV ที่ data/raw/
-        4. คืนค่าชื่อ table_name ใน MySQL
+        Run the database-first ingestion workflow:
+        1. Fetch candlestick data from Binance API
+        2. Upsert into MySQL immediately (avoids re-fetching on downstream errors)
+        3. Export a local CSV backup to data/raw/
+        4. Return the MySQL table name
         """
         try:
-            # ขั้นตอนที่ 1: ดึงข้อมูลจาก Binance (ตามจำนวน total_candles เช่น 10,000 แท่ง)
+            # Step 1: Fetch data from Binance
             df = self.fetch_binance_klines(limit=self.ingestion_config.total_candles)
 
-            # ขั้นตอนที่ 2: บันทึกลง MySQL ทันที! (DB First เพื่อความปลอดภัยของข้อมูล)
+            # Step 2: Persist to MySQL first
             self.save_to_mysql(df)
 
-            # ขั้นตอนที่ 3: สำรองข้อมูลเป็น CSV ไว้ในโฟลเดอร์ data/raw/
+            # Step 3: Save local CSV backup
             os.makedirs(os.path.dirname(self.ingestion_config.raw_data_path), exist_ok=True)
             df.to_csv(self.ingestion_config.raw_data_path, index=False, header=True)
             logging.info(f"Raw data backup exported to CSV at: {self.ingestion_config.raw_data_path}")
@@ -222,4 +221,3 @@ if __name__ == "__main__":
     ingestion = DataIngestion()
     table = ingestion.initiate_data_ingestion()
     print(f"Data ingestion completed successfully. Data saved to MySQL table: [{table}]")
-    
